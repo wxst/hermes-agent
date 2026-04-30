@@ -14038,7 +14038,7 @@ class GatewayRunner:
             metadata = {"thread_id": thread_id} if thread_id else None
             result = await adapter.send(
                 str(chat_id),
-                "♻ Gateway restarted successfully. Your session continues.",
+                "✅ Gateway 重启成功，Telegram 已恢复。之前正在执行的请求可能已中断，请直接继续发消息。",
                 metadata=metadata,
             )
             # adapter.send() catches provider errors (e.g. "Chat not found")
