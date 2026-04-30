@@ -7193,6 +7193,9 @@ class GatewayRunner:
         if canonical == "platform":
             return await self._handle_platform_command(event)
 
+        if canonical == "agent":
+            return await self._handle_agent_command(event)
+
         if canonical == "restart":
             return await self._handle_restart_command(event)
         
@@ -9512,6 +9515,155 @@ class GatewayRunner:
             lines.append(t("gateway.agents.none"))
 
         return "\n".join(lines)
+
+    async def _handle_agent_command(self, event: MessageEvent) -> str:
+        """Handle /agent persistent runner control commands.
+
+        This is intentionally a thin no-execute gateway adapter over
+        hermes_cli.agent_run.RunStore. It creates/updates durable runner state
+        only; it must not invoke the LLM agent path, spawn Codex/Claude, deploy,
+        migrate databases, or push Git.
+        """
+        import argparse
+
+        from hermes_cli.agent_run import RunStore
+
+        raw_args = event.get_command_args().strip()
+        if not raw_args:
+            return (
+                "Usage: `/agent start --project <name> --repo <path> --task <task> [--run-id <id>]`\n"
+                "       `/agent status <run_id>`\n"
+                "       `/agent policy <run_id> --operation <operation>`"
+            )
+        try:
+            argv = shlex.split(raw_args)
+        except ValueError as exc:
+            return f"Invalid /agent arguments: {exc}"
+        if not argv:
+            return "Usage: `/agent start|list|status|policy ...`"
+
+        class _Parser(argparse.ArgumentParser):
+            def error(self, message: str) -> None:  # pragma: no cover - argparse callback
+                raise ValueError(message)
+
+        def _parser(prog: str) -> argparse.ArgumentParser:
+            return _Parser(prog=prog, add_help=False)
+
+        def _execution_label(state: dict) -> str:
+            return "enabled" if state.get("execution_enabled") else "disabled"
+
+        def _format_state(state: dict) -> str:
+            return "\n".join(
+                [
+                    f"Run: `{state.get('run_id')}`",
+                    f"Stage: `{state.get('stage')}`",
+                    f"Project: `{state.get('project')}`",
+                    f"Execution: `{_execution_label(state)}`",
+                    f"Run dir: `{state.get('run_dir')}`",
+                ]
+            )
+
+        subcommand = argv[0].replace("_", "-")
+        store = RunStore()
+        try:
+            if subcommand == "start":
+                parser = _parser("/agent start")
+                parser.add_argument("--project", required=True)
+                parser.add_argument("--repo", required=True)
+                parser.add_argument("--task", required=True)
+                parser.add_argument("--agent", default="codex")
+                parser.add_argument("--base-branch", default="main")
+                parser.add_argument("--run-id")
+                parser.add_argument("--no-execute", action="store_true")
+                args = parser.parse_args(argv[1:])
+                state = store.create_run(
+                    project=args.project,
+                    repo=args.repo,
+                    task=args.task,
+                    agent=args.agent,
+                    base_branch=args.base_branch,
+                    run_id=args.run_id,
+                )
+                return "\n".join(
+                    [
+                        f"✅ Created agent run `{state['run_id']}`",
+                        f"Stage: `{state['stage']}`",
+                        f"Execution: `{_execution_label(state)}`",
+                        f"Run dir: `{state['run_dir']}`",
+                    ]
+                )
+
+            if subcommand == "list":
+                parser = _parser("/agent list")
+                parser.add_argument("--state")
+                parser.add_argument("--project")
+                args = parser.parse_args(argv[1:])
+                states = store.list_runs(stage=args.state, project=args.project)
+                if not states:
+                    return "No agent runs found."
+                lines = ["🤖 **Agent runs**"]
+                for state in states[:20]:
+                    lines.append(
+                        f"- `{state.get('run_id')}` · `{state.get('stage')}` · {state.get('project')}"
+                    )
+                if len(states) > 20:
+                    lines.append(f"... and {len(states) - 20} more")
+                return "\n".join(lines)
+
+            if subcommand in {"show", "status"}:
+                parser = _parser(f"/agent {subcommand}")
+                parser.add_argument("run_id")
+                args = parser.parse_args(argv[1:])
+                _, state = store.load_state(args.run_id)
+                return _format_state(state)
+
+            if subcommand in {"policy", "check-policy"}:
+                parser = _parser(f"/agent {subcommand}")
+                parser.add_argument("run_id")
+                parser.add_argument("--operation", required=True)
+                parser.add_argument("--path")
+                parser.add_argument("--target")
+                parser.add_argument("--policy-file")
+                args = parser.parse_args(argv[1:])
+                result = store.policy_check(
+                    args.run_id,
+                    operation=args.operation,
+                    path=args.path,
+                    target=args.target,
+                    policy_file=args.policy_file,
+                )
+                return "\n".join(
+                    [
+                        f"Run: `{result.get('run_id')}`",
+                        f"Policy: `{result.get('decision')}`",
+                        f"Requires human: `{str(result.get('requires_human')).lower()}`",
+                        f"Reason: {result.get('reason')}",
+                    ]
+                )
+
+            if subcommand in {"pause", "continue", "abort"}:
+                parser = _parser(f"/agent {subcommand}")
+                parser.add_argument("run_id")
+                parser.add_argument("--reason")
+                args = parser.parse_args(argv[1:])
+                state = store.transition(args.run_id, subcommand, reason=args.reason)
+                return _format_state(state)
+
+            if subcommand in {"recover", "reconcile"}:
+                parser = _parser(f"/agent {subcommand}")
+                parser.add_argument("run_id")
+                args = parser.parse_args(argv[1:])
+                state = store.reconcile(args.run_id)
+                return _format_state(state)
+        except ValueError as exc:
+            return f"Invalid /agent {subcommand} arguments: {exc}"
+        except SystemExit as exc:
+            return f"/agent {subcommand} failed: {exc}"
+        except Exception as exc:
+            logger.exception("/agent command failed")
+            return f"/agent {subcommand} failed: {exc}"
+
+        return f"Unknown /agent subcommand `{subcommand}`. Try `start`, `list`, `status`, or `policy`."
 
     async def _handle_stop_command(self, event: MessageEvent) -> Union[str, EphemeralReply]:
         """Handle /stop command - interrupt a running agent.
