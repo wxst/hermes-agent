@@ -69,6 +69,34 @@ class ProfileGatewayProcess:
     path: Path
     pid: int
 
+
+def _write_restart_notify_from_session_env() -> None:
+    """Best-effort post-restart notification for CLI restarts run by a gateway tool.
+
+    The gateway /restart command writes this marker itself.  A terminal-tool
+    `hermes gateway restart` runs in a child process that is killed during the
+    restart, so it cannot send a final tool result unless the new gateway has a
+    marker to consume.
+    """
+    session_key = os.getenv("HERMES_SESSION_KEY", "")
+    parts = session_key.split(":")
+    if len(parts) < 5 or parts[:2] != ["agent", "main"]:
+        return
+    platform, chat_type, chat_id = parts[2], parts[3], parts[4]
+    if platform != "telegram" or chat_type != "dm" or not chat_id:
+        return
+
+    data = {"platform": platform, "chat_id": chat_id}
+    if len(parts) > 5 and parts[5]:
+        data["thread_id"] = parts[5]
+
+    try:
+        import json
+
+        (get_hermes_home() / ".restart_notify.json").write_text(json.dumps(data))
+    except Exception:
+        pass
+
 def _get_service_pids() -> set:
     """Return PIDs currently managed by systemd or launchd gateway services.
 
@@ -5261,6 +5289,8 @@ def _gateway_command_inner(args):
                 print(f"✓ Stopped {get_service_name()} service")
     
     elif subcmd == "restart":
+        _write_restart_notify_from_session_env()
+
         # Try service first, fall back to killing and restarting
         service_available = False
         system = getattr(args, 'system', False)

@@ -395,6 +395,26 @@ class TestGeneratedSystemdUnits:
         assert "WantedBy=multi-user.target" in unit
 
 
+class TestGatewayRestartNotifyMarker:
+    def test_restart_notify_marker_from_telegram_dm_session_env(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_SESSION_KEY", "agent:main:telegram:dm:12345")
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: tmp_path)
+
+        gateway_cli._write_restart_notify_from_session_env()
+
+        assert (tmp_path / ".restart_notify.json").read_text(encoding="utf-8") == (
+            '{"platform": "telegram", "chat_id": "12345"}'
+        )
+
+    def test_restart_notify_marker_ignores_non_telegram_dm(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_SESSION_KEY", "agent:main:telegram:group:-100:42")
+        monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: tmp_path)
+
+        gateway_cli._write_restart_notify_from_session_env()
+
+        assert not (tmp_path / ".restart_notify.json").exists()
+
+
 class TestGatewayStopCleanup:
     def test_stop_only_kills_current_profile_by_default(self, tmp_path, monkeypatch):
         """Without --all, stop uses systemd (if available) and does NOT call
