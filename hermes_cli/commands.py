@@ -319,13 +319,20 @@ def is_gateway_known_command(name: str | None) -> bool:
     discovery. Gateway code uses this to decide whether to emit
     ``command:<name>`` hooks — plugin commands get the same lifecycle
     events as built-ins.
+
+    Telegram exposes plugin command names with underscores because the Bot API
+    does not allow hyphens in menu command names. Normalize underscores back to
+    hyphens for plugin lookups so `/agent_code` and typed `/agent-code` share
+    the same command identity.
     """
     if not name:
         return False
-    if name in GATEWAY_KNOWN_COMMANDS:
+    normalized = name.lower().lstrip("/")
+    if normalized in GATEWAY_KNOWN_COMMANDS:
         return True
+    plugin_lookup = normalized.replace("_", "-")
     for plugin_name, _description, _args_hint in _iter_plugin_command_entries():
-        if plugin_name == name:
+        if plugin_name == plugin_lookup:
             return True
     return False
 
@@ -355,7 +362,7 @@ ACTIVE_SESSION_BYPASS_COMMANDS: frozenset[str] = frozenset(
 
 
 def should_bypass_active_session(command_name: str | None) -> bool:
-    """Return True for any resolvable slash command.
+    """Return True for any gateway-resolvable slash command.
 
     Rationale: every gateway-registered slash command either has a
     specific Level-2 handler in gateway/run.py (/stop, /new, /model,
@@ -374,7 +381,7 @@ def should_bypass_active_session(command_name: str | None) -> bool:
     ACTIVE_SESSION_BYPASS_COMMANDS remains the subset of commands with
     explicit Level-2 handlers; the rest fall through to the catch-all.
     """
-    return resolve_command(command_name) is not None if command_name else False
+    return is_gateway_known_command(command_name)
 
 
 def _resolve_config_gates() -> set[str]:
