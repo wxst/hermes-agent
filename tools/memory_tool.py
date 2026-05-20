@@ -358,6 +358,50 @@ class MemoryStore:
 
         return self._success_response(target, "Entry removed.")
 
+    def compact(self, target: str, content: str) -> Dict[str, Any]:
+        """Replace the entire target store with a compact curated entry list.
+
+        ``content`` is split on the normal entry delimiter (``\n§\n``). This
+        gives the agent one safe operation for memory maintenance when the
+        store is near capacity instead of forcing many fragile replace/remove
+        calls. It is still bounded, scanned, deduplicated, and persisted under
+        the same lock as other writes.
+        """
+        content = content.strip()
+        if not content:
+            return {"success": False, "error": "Content cannot be empty."}
+
+        entries = [e.strip() for e in content.split(ENTRY_DELIMITER) if e.strip()]
+        if not entries:
+            return {"success": False, "error": "No compacted entries found."}
+
+        deduped: List[str] = []
+        seen = set()
+        for entry in entries:
+            scan_error = _scan_memory_content(entry)
+            if scan_error:
+                return {"success": False, "error": scan_error}
+            if entry not in seen:
+                deduped.append(entry)
+                seen.add(entry)
+
+        limit = self._char_limit(target)
+        new_total = len(ENTRY_DELIMITER.join(deduped))
+        if new_total > limit:
+            return {
+                "success": False,
+                "error": (
+                    f"Compacted content would put memory at {new_total:,}/{limit:,} chars. "
+                    "Shorten it before replacing the store."
+                ),
+            }
+
+        with self._file_lock(self._path_for(target)):
+            self._set_entries(target, deduped)
+            self.save_to_disk(target)
+
+        return self._success_response(target, "Memory compacted.")
+
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """
         Return the frozen snapshot for system prompt injection.
@@ -497,8 +541,13 @@ def memory_tool(
             return tool_error("old_text is required for 'remove' action.", success=False)
         result = store.remove(target, old_text)
 
+    elif action == "compact":
+        if not content:
+            return tool_error("content is required for 'compact' action.", success=False)
+        result = store.compact(target, content)
+
     else:
-        return tool_error(f"Unknown action '{action}'. Use: add, replace, remove", success=False)
+        return tool_error(f"Unknown action '{action}'. Use: add, replace, remove, compact", success=False)
 
     return json.dumps(result, ensure_ascii=False)
 
@@ -534,7 +583,11 @@ MEMORY_SCHEMA = {
         "- 'user': who the user is -- name, role, preferences, communication style, pet peeves\n"
         "- 'memory': your notes -- environment facts, project conventions, tool quirks, lessons learned\n\n"
         "ACTIONS: add (new entry), replace (update existing -- old_text identifies it), "
-        "remove (delete -- old_text identifies it).\n\n"
+        "remove (delete -- old_text identifies it), compact (replace the whole target "
+        "store with a shorter curated list separated by §).\n\n"
+        "If an add/replace fails because the store is near its character limit, do not "
+        "give up. Consolidate overlapping entries and call compact, then retry the new "
+        "durable fact if needed.\n\n"
         "SKIP: trivial/obvious info, things easily re-discovered, raw data dumps, and temporary task state."
     ),
     "parameters": {
@@ -542,7 +595,7 @@ MEMORY_SCHEMA = {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["add", "replace", "remove"],
+                "enum": ["add", "replace", "remove", "compact"],
                 "description": "The action to perform."
             },
             "target": {
@@ -552,7 +605,7 @@ MEMORY_SCHEMA = {
             },
             "content": {
                 "type": "string",
-                "description": "The entry content. Required for 'add' and 'replace'."
+                "description": "The entry content. Required for 'add', 'replace', and 'compact'. For compact, separate entries with §."
             },
             "old_text": {
                 "type": "string",

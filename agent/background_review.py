@@ -39,6 +39,9 @@ _MEMORY_REVIEW_PROMPT = (
     "2. Has the user expressed expectations about how you should behave, their work "
     "style, or ways they want you to operate?\n\n"
     "If something stands out, save it using the memory tool. "
+    "If the memory store is near its character limit or an add fails due capacity, "
+    "first consolidate overlapping entries with memory(action='compact') and then "
+    "retry the durable fact. "
     "If nothing is worth saving, just say 'Nothing to save.' and stop."
 )
 
@@ -149,7 +152,9 @@ _COMBINED_REVIEW_PROMPT = (
     "**Memory**: who the user is. Did the user reveal persona, "
     "desires, preferences, personal details, or expectations about "
     "how you should behave? Save facts about the user and durable "
-    "preferences with the memory tool.\n\n"
+    "preferences with the memory tool. If the memory store is near its "
+    "character limit or a write fails due capacity, consolidate overlapping "
+    "entries with memory(action='compact') and then retry the durable fact.\n\n"
     "**Skills**: how to do this class of task. Be ACTIVE — most "
     "sessions produce at least one skill update. A pass that does "
     "nothing is a missed learning opportunity, not a neutral outcome.\n\n"
